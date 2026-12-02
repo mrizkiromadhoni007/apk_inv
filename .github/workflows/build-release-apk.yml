@@ -24,13 +24,29 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK & Accept Licenses
         uses: android-actions/setup-android@v3
 
-      - name: Detect Gradle version from wrapper properties
+      - name: Install Android SDK Platforms & Build Tools
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_DIR" ]; then
+            SDK_DIR="/usr/local/lib/android/sdk"
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-36" "platforms;android-36.1" "build-tools;36.0.0" || true
+          fi
+
+      - name: Detect Gradle version
         id: gradle_meta
         shell: bash
         run: |
+          VER=""
           if [ -f gradle/wrapper/gradle-wrapper.properties ]; then
             VER=$(grep -E '^distributionUrl=' gradle/wrapper/gradle-wrapper.properties | sed -E 's/.*gradle-([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/' | tr -d '\r')
           fi
@@ -48,22 +64,21 @@ jobs:
       - name: Prepare debug keystore and env fallback
         shell: bash
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-              echo "Decoded debug.keystore from debug.keystore.base64"
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-              echo "Generated fallback debug.keystore"
-            fi
+          rm -f debug.keystore
+          if [ -f debug.keystore.base64 ] && base64 -d debug.keystore.base64 > debug.keystore 2>/dev/null && [ -s debug.keystore ]; then
+            echo "Decoded debug.keystore from debug.keystore.base64"
+          else
+            rm -f debug.keystore
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated fallback debug.keystore"
           fi
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
@@ -72,10 +87,11 @@ jobs:
       - name: Build Debug APK
         shell: bash
         run: |
+          GRADLE_OPTS_CI='-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8'
           if [ -x ./gradlew ]; then
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew assembleDebug --no-daemon --no-configuration-cache --stacktrace "$GRADLE_OPTS_CI" -Dorg.gradle.workers.max=2
           else
-            gradle assembleDebug --no-daemon
+            gradle assembleDebug --no-daemon --no-configuration-cache --stacktrace "$GRADLE_OPTS_CI" -Dorg.gradle.workers.max=2
           fi
 
       - name: Locate & verify generated APK
@@ -110,12 +126,15 @@ jobs:
 
       - name: Publish GitHub Release with Permanent APK Download URL
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: latest
           target_commitish: ${{ github.sha }}
           name: "Latest Debug APK (Build #${{ github.run_number }})"
           make_latest: true
           prerelease: false
+          fail_on_unmatched_files: true
           body: |
             Automated Android Debug APK build from commit `${{ github.sha }}`.
 
