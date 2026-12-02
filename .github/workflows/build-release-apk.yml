@@ -1,0 +1,139 @@
+name: Build & Publish Android Debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Debug APK & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Detect Gradle version from wrapper properties
+        id: gradle_meta
+        shell: bash
+        run: |
+          if [ -f gradle/wrapper/gradle-wrapper.properties ]; then
+            VER=$(grep -E '^distributionUrl=' gradle/wrapper/gradle-wrapper.properties | sed -E 's/.*gradle-([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/' | tr -d '\r')
+          fi
+          if [ -z "$VER" ]; then
+            VER="9.3.1"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Detected Gradle version: $VER"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ steps.gradle_meta.outputs.version }}
+
+      - name: Prepare debug keystore and env fallback
+        shell: bash
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "Decoded debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated fallback debug.keystore"
+            fi
+          fi
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          if [ -x ./gradlew ]; then
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Locate & verify generated APK
+        id: apk_info
+        shell: bash
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 2 -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Debug APK not found!"
+            exit 1
+          fi
+          mkdir -p release-assets
+          cp "$APK_PATH" release-assets/app-debug.apk
+          SHA256=$(sha256sum release-assets/app-debug.apk | awk '{print $1}')
+          SIZE_BYTES=$(stat -c%s release-assets/app-debug.apk)
+          APP_ID="unknown"
+          if [ -f app/build/outputs/apk/debug/output-metadata.json ]; then
+            APP_ID=$(grep -oE '"applicationId"\s*:\s*"[^"]+"' app/build/outputs/apk/debug/output-metadata.json | head -n 1 | cut -d'"' -f4 || echo "unknown")
+          fi
+          echo "apk_path=release-assets/app-debug.apk" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
+          echo "app_id=$APP_ID" >> "$GITHUB_OUTPUT"
+          echo "Verified APK: $APK_PATH ($SIZE_BYTES bytes, appId=$APP_ID)"
+
+      - name: Upload APK as Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: release-assets/app-debug.apk
+          if-no-files-found: error
+
+      - name: Update 'latest' release tag
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest
+          git push origin -f refs/tags/latest
+
+      - name: Publish GitHub Release with Permanent APK Download URL
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Latest Debug APK (Build #${{ github.run_number }})"
+          make_latest: true
+          prerelease: false
+          body: |
+            Automated Android Debug APK build from commit `${{ github.sha }}`.
+
+            - **Application ID:** `${{ steps.apk_info.outputs.app_id }}`
+            - **Size:** `${{ steps.apk_info.outputs.size_bytes }}` bytes
+            - **SHA-256:** `${{ steps.apk_info.outputs.sha256 }}`
+            - **Permanent Direct Download URL:** https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk
+          files: |
+            release-assets/app-debug.apk

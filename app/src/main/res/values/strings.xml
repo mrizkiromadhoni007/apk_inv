@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Rizz Invoice Pro</string>
+    <string name="brand_title">RIZZ INVOICE PRO</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_invoices">Invoice</string>
+    <string name="nav_customers">Pelanggan</string>
+    <string name="nav_reports">Laporan</string>
+    <string name="nav_settings">Pengaturan</string>
+    <string name="action_create_invoice">Buat Invoice</string>
+    <string name="action_create_receipt">Buat Kwitansi</string>
+    <string name="action_add_customer">Tambah Pelanggan</string>
+    <string name="company_identity_title">Identitas Perusahaan</string>
+</resources>

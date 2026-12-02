@@ -1,0 +1,6 @@
+{
+  "name": "Rizz Invoice Pro",
+  "description": "Aplikasi manajemen invoice, kwitansi, pelanggan, laporan keuangan, dan generator PDF profesional offline-first untuk Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
